@@ -254,6 +254,61 @@ export function applyCloudThreadRecords(
   return { threads: merged, changed };
 }
 
+const SAVED_COMMANDS_DELETED_KEY = 'issh.saved_commands_deleted.v1';
+
+export function readDeletedCommandTombstones(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(SAVED_COMMANDS_DELETED_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, number>;
+    const cutoff = Date.now() - TOMBSTONE_TTL_MS;
+    const clean: Record<string, number> = {};
+    for (const [id, ts] of Object.entries(parsed)) {
+      if (typeof ts === 'number' && ts > cutoff) {
+        clean[id] = ts;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+export function writeDeletedCommandTombstones(map: Record<string, number>) {
+  const cutoff = Date.now() - TOMBSTONE_TTL_MS;
+  const clean: Record<string, number> = {};
+  for (const [id, ts] of Object.entries(map)) {
+    if (typeof ts === 'number' && ts > cutoff) {
+      clean[id] = ts;
+    }
+  }
+  localStorage.setItem(SAVED_COMMANDS_DELETED_KEY, JSON.stringify(clean));
+}
+
+export function recordDeletedCommandTombstone(commandId: string, deletedAt = Date.now()) {
+  if (!commandId) return;
+  const map = readDeletedCommandTombstones();
+  map[commandId] = Math.max(map[commandId] ?? 0, deletedAt);
+  writeDeletedCommandTombstones(map);
+}
+
+export function mergeDeletedTombstones(
+  localMap?: Record<string, number>,
+  cloudMap?: Record<string, number>
+): Record<string, number> {
+  const cutoff = Date.now() - TOMBSTONE_TTL_MS;
+  const merged: Record<string, number> = {};
+  for (const src of [cloudMap, localMap]) {
+    if (!src) continue;
+    for (const [id, ts] of Object.entries(src)) {
+      if (typeof ts === 'number' && ts > cutoff) {
+        merged[id] = Math.max(merged[id] ?? 0, ts);
+      }
+    }
+  }
+  return merged;
+}
+
 function mergeById<T extends { id: string; updatedAt?: number }>(
   localList: T[],
   cloudList: T[]
@@ -279,7 +334,7 @@ function mergeById<T extends { id: string; updatedAt?: number }>(
 
 /**
  * Smart 3-way merge for VIP renewal / login conflict resolution:
- * - Hosts, Saved Commands, AI Providers, Skills: union by ID (newer wins)
+ * - Hosts, Saved Commands (with deletion tombstones), AI Providers, Skills: union by ID (newer wins)
  * - Appearance & Approval Policy: keep local preference
  */
 export function mergeUserProfiles(
@@ -287,10 +342,17 @@ export function mergeUserProfiles(
   cloud: IsshUserProfileBundle
 ): IsshUserProfileBundle {
   const mergedHosts = mergeById(local.hosts ?? [], cloud.hosts ?? []);
+  const mergedDeletedCommands = mergeDeletedTombstones(
+    local.deletedCommandIds,
+    cloud.deletedCommandIds
+  );
   const mergedCommands = mergeById(
     local.savedCommands ?? [],
     cloud.savedCommands ?? []
-  );
+  ).filter((cmd) => {
+    const delAt = mergedDeletedCommands[cmd.id] ?? 0;
+    return delAt === 0 || (cmd.updatedAt ?? 0) > delAt;
+  });
   const mergedProviders = mergeById(
     local.aiSettings?.providers ?? [],
     cloud.aiSettings?.providers ?? []
@@ -312,6 +374,7 @@ export function mergeUserProfiles(
     hosts: mergedHosts,
     sshKeys: mergedKeys,
     savedCommands: mergedCommands,
+    deletedCommandIds: mergedDeletedCommands,
     aiSettings: {
       ...cloud.aiSettings,
       ...local.aiSettings,

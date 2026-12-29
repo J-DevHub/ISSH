@@ -13,6 +13,11 @@ import {
   PORT_FORWARDS_UPDATED_EVENT,
   type SavedPortForwardRule,
 } from '../components/PortForwardPane';
+import {
+  mergeDeletedTombstones,
+  readDeletedCommandTombstones,
+  writeDeletedCommandTombstones,
+} from '../cloud/syncEngine';
 
 /**
  * Account-ready unified user profile bundle (Schema v1).
@@ -31,7 +36,9 @@ export interface IsshUserProfileBundle {
     title: string;
     command: string;
     category: string;
+    updatedAt?: number;
   }>;
+  deletedCommandIds?: Record<string, number>;
   aiSettings: AiSettingsState;
   appearance: {
     uiMode: 'dark' | 'light';
@@ -69,6 +76,7 @@ export function exportUserProfile(includeSecrets: boolean): IsshUserProfileBundl
     }
   })();
 
+  const deletedCommandIds = readDeletedCommandTombstones();
   const savedCommands = (() => {
     try {
       const raw = localStorage.getItem(COMMANDS_KEY);
@@ -112,6 +120,7 @@ export function exportUserProfile(includeSecrets: boolean): IsshUserProfileBundl
     hosts,
     sshKeys,
     savedCommands,
+    deletedCommandIds,
     aiSettings: sanitizedAi,
     appearance: { uiMode, terminalThemeId },
     features: readFeatureFlags(),
@@ -132,8 +141,17 @@ export function importUserProfile(rawJson: string): IsshUserProfileBundle {
   if (Array.isArray(parsed.sshKeys)) {
     writeSshKeys(parsed.sshKeys as SshKey[], { notifySync: false });
   }
+  const mergedDeletedCommands = mergeDeletedTombstones(
+    readDeletedCommandTombstones(),
+    parsed.deletedCommandIds
+  );
+  writeDeletedCommandTombstones(mergedDeletedCommands);
   if (Array.isArray(parsed.savedCommands)) {
-    localStorage.setItem(COMMANDS_KEY, JSON.stringify(parsed.savedCommands));
+    const filteredCommands = parsed.savedCommands.filter((cmd) => {
+      const delAt = mergedDeletedCommands[cmd.id] ?? 0;
+      return delAt === 0 || (cmd.updatedAt ?? 0) > delAt;
+    });
+    localStorage.setItem(COMMANDS_KEY, JSON.stringify(filteredCommands));
   }
   if (parsed.aiSettings) {
     saveAiSettings(parsed.aiSettings);

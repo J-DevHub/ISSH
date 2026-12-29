@@ -12,6 +12,8 @@ import {
 import {
   PROFILE_LOCAL_CHANGED_EVENT,
   SAVED_COMMANDS_UPDATED_EVENT,
+  readDeletedCommandTombstones,
+  recordDeletedCommandTombstone,
 } from '../cloud/syncEngine';
 import { useI18n } from '../i18n';
 
@@ -20,6 +22,7 @@ export interface SavedCommand {
   title: string;
   command: string;
   category: string;
+  updatedAt?: number;
 }
 
 const COMMANDS_STORAGE_KEY = 'issh.saved_commands.v1';
@@ -54,7 +57,11 @@ const DEFAULT_COMMANDS: SavedCommand[] = [
 function loadCommands(): SavedCommand[] {
   try {
     const raw = localStorage.getItem(COMMANDS_STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as SavedCommand[]) : DEFAULT_COMMANDS;
+    if (raw !== null) {
+      return JSON.parse(raw) as SavedCommand[];
+    }
+    const deleted = readDeletedCommandTombstones();
+    return DEFAULT_COMMANDS.filter((c) => !deleted[c.id]);
   } catch {
     return DEFAULT_COMMANDS;
   }
@@ -99,6 +106,8 @@ export function SavedCommandsPane({
   const persist = (next: SavedCommand[]) => {
     setCommands(next);
     localStorage.setItem(COMMANDS_STORAGE_KEY, JSON.stringify(next));
+    // Keep all mounted SavedCommandsPane instances (e.g. sidebar + terminal drawer) in sync
+    window.dispatchEvent(new CustomEvent(SAVED_COMMANDS_UPDATED_EVENT));
     // Notify unified cloud sync engine for immediate push (300ms debounce)
     window.dispatchEvent(new CustomEvent(PROFILE_LOCAL_CHANGED_EVENT));
   };
@@ -149,15 +158,18 @@ export function SavedCommandsPane({
     e.preventDefault();
     if (!title.trim() || !commandText.trim()) return;
     const normalizedGroup = category.trim() || defaultGroup;
+    const latest = loadCommands();
+    const now = Date.now();
     if (editingId) {
       persist(
-        commands.map((c) =>
+        latest.map((c) =>
           c.id === editingId
             ? {
                 ...c,
                 title: title.trim(),
                 command: commandText.trim(),
                 category: normalizedGroup,
+                updatedAt: now,
               }
             : c
         )
@@ -168,14 +180,17 @@ export function SavedCommandsPane({
         title: title.trim(),
         command: commandText.trim(),
         category: normalizedGroup,
+        updatedAt: now,
       };
-      persist([item, ...commands]);
+      persist([item, ...latest]);
     }
     closeForm();
   };
 
   const handleDelete = (id: string) => {
-    persist(commands.filter((c) => c.id !== id));
+    recordDeletedCommandTombstone(id);
+    const latest = loadCommands();
+    persist(latest.filter((c) => c.id !== id));
   };
 
   const filtered = useMemo(() => {

@@ -465,6 +465,7 @@ export function App() {
   const syncInFlightRef = useRef(false);
   const pendingResyncRef = useRef(false);
   const pushTimerRef = useRef<number | null>(null);
+  const profileMutationSeqRef = useRef(0);
   const [profileChangeTick, setProfileChangeTick] = useState(0);
 
   const applyBundleToState = (bundle: IsshUserProfileBundle) => {
@@ -577,14 +578,19 @@ export function App() {
       if (hb.hasCloudProfile && (forcePull || hb.profileVersion > meta.profileVersion)) {
         const pulled = await pullCloudProfile();
         if (pulled.exists && pulled.profile) {
-          if (localDirty) {
-            // Both local (e.g. newly uploaded SSH key / edited host) and cloud changed:
-            // 3-way merge so neither device's keys or hosts are ever overwritten.
+          // Re-check dirty flag AFTER the network pull so edits made while pulling are never wiped!
+          const dirtyNow = localDirty || isLocalProfileDirty();
+          if (dirtyNow) {
+            const seqBeforePush = profileMutationSeqRef.current;
             const merged = mergeUserProfiles(exportUserProfile(true), pulled.profile);
             applyBundleToState(merged);
             const pushed = await pushCloudProfile(merged);
             nextProfileVer = pushed.version;
-            setLocalProfileDirty(false);
+            if (profileMutationSeqRef.current === seqBeforePush) {
+              setLocalProfileDirty(false);
+            } else {
+              pendingResyncRef.current = true;
+            }
           } else {
             applyBundleToState(pulled.profile);
             nextProfileVer = pulled.version;
@@ -592,9 +598,14 @@ export function App() {
         }
       } else if (!hb.hasCloudProfile || localDirty) {
         // Push local profile on first sync OR whenever an earlier debounced push failed/was skipped
+        const seqBeforePush = profileMutationSeqRef.current;
         const pushed = await pushCloudProfile(exportUserProfile(true));
         nextProfileVer = pushed.version;
-        setLocalProfileDirty(false);
+        if (profileMutationSeqRef.current === seqBeforePush) {
+          setLocalProfileDirty(false);
+        } else {
+          pendingResyncRef.current = true;
+        }
       }
 
       // Pull incremental AI threads & deletion tombstones if cloud is ahead (or forcePull on login)
@@ -892,32 +903,19 @@ export function App() {
       return;
     }
     if (!suppressNextPushRef.current) {
+      profileMutationSeqRef.current += 1;
       setLocalProfileDirty(true);
     }
     if (
       !cloudUser?.vipActive ||
-      syncReadyForUserRef.current !== cloudUser.id ||
       suppressNextPushRef.current ||
       conflictState
     ) {
       return;
     }
     if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
-    pushTimerRef.current = window.setTimeout(async () => {
-      try {
-        const pushed = await pushCloudProfile(exportUserProfile(true));
-        setLocalProfileDirty(false);
-        const now = Date.now();
-        setSyncMeta({
-          userId: cloudUser.id,
-          profileVersion: pushed.version,
-          threadsMaxVersion: getSyncMeta().threadsMaxVersion,
-          lastSyncedAt: now,
-        });
-        setLastSyncedAt(now);
-      } catch {
-        // Keep local dirty flag set; next heartbeat / foreground sync will retry & merge
-      }
+    pushTimerRef.current = window.setTimeout(() => {
+      void runSyncCycle(false, undefined, true);
     }, 300);
     return () => {
       if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
