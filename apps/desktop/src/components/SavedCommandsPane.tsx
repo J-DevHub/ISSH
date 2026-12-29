@@ -406,20 +406,22 @@ export function SavedCommandsPane({
                       </span>
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-0.5 opacity-80 transition sm:opacity-0 sm:group-hover:opacity-100">
+                  <div className="flex shrink-0 items-center gap-1">
                     <button
                       type="button"
                       onClick={() => openEditForm(item)}
-                      className="rounded-lg p-1 text-slate-400 hover:bg-white/10 hover:text-white"
+                      className="rounded-lg p-1.5 text-slate-400 transition hover:bg-white/10 hover:text-[var(--issh-text)]"
                       title={isEn ? 'Edit' : '编辑'}
+                      aria-label={isEn ? 'Edit' : '编辑'}
                     >
                       <Edit2 className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
                       onClick={() => handleDelete(item.id)}
-                      className="rounded-lg p-1 text-slate-400 hover:bg-white/10 hover:text-rose-400"
+                      className="rounded-lg p-1.5 text-rose-400/80 transition hover:bg-rose-500/15 hover:text-rose-400"
                       title={isEn ? 'Delete' : '删除'}
+                      aria-label={isEn ? 'Delete' : '删除'}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
